@@ -23,3 +23,7 @@ if [ ${#need[@]} -gt 0 ]; then
 else
   say "Tesseract with English, Bengali and Hindi is ready"
 fi
+
+# text to speech ("Listen") is optional
+command -v ffplay >/dev/null || warn "Listen needs ffplay:  sudo apt install ffmpeg"
+command -v edge-tts >/dev/null || [ -x "$HOME/.local/bin/edge-tts" ] || warn "Listen needs edge-tts:  uv tool install edge-tts"

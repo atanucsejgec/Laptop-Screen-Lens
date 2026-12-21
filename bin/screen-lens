@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Screen Lens: show a screenshot full screen and let you select and copy the text in it.
 
-    screen-lens <image.png> [--delete]
+    screen-lens [image.png] [--delete]      without a picture, it asks for one
 
 The text is read with Tesseract OCR (English, Bengali and Hindi when those language packs are
 installed). Like Google Lens:
@@ -10,16 +10,23 @@ installed). Like Google Lens:
   * drag on an empty area        draw a box: every word inside it is selected
   * click a word                 select that word; double-click = its line, triple-click = its paragraph
   * Ctrl+C / "Copy"              copy the selected text (everything, if nothing is selected)
-  * right-click                  menu at the mouse pointer: Copy, Select all
+  * S / "Listen"                 read the selected text aloud (everything, if nothing is selected);
+                                 press again to stop
+  * right-click                  menu at the mouse pointer: Copy, Listen, Select all
   * Ctrl+A                       select all text
   * T / "Text"                   show all the text in a side panel (select and copy there, too)
   * Esc                          clear the selection, or close when nothing is selected
+
+Listen uses Microsoft's female Indian voices through edge-tts, so it needs the internet: the text being
+read is sent to Microsoft, and only when you ask for it.
 
 --delete removes the image file once it is loaded (the GNOME extension passes it for its temporary
 screenshot).
 """
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,6 +40,7 @@ gi.require_version('Graphene', '1.0')
 gi.require_version('Gsk', '4.0')
 from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
+VERSION = '1.0.0'
 APP_ID = 'local.ScreenLens'
 WANTED_LANGS = os.environ.get('SCREEN_LENS_LANGS', 'eng+ben+hin').split('+')
 
@@ -114,6 +122,96 @@ def join_words(words):
         out.append(w.text)
         prev = w
     return ''.join(out)
+
+
+# ---------------------------------------------------------------- text to speech
+
+VOICE_DEFAULT = 'en-IN-NeerjaNeural'
+VOICE_SCRIPTS = (                      # Unicode block of the script, female Indian voice for it
+    (0x0980, 0x09FF, 'bn-IN-TanishaaNeural'),
+    (0x0900, 0x097F, 'hi-IN-SwaraNeural'),
+)
+
+
+def voice_for(text):
+    """Pick the voice from the script of the text.
+
+    The Bengali and Hindi voices can also read English words, but the English voice cannot read their
+    scripts, so they win from 20% of the letters (less than that is most likely an OCR mistake).
+    """
+    letters = [ord(c) for c in text if c.isalpha()]
+    count, voice = max((sum(lo <= c <= hi for c in letters), v) for lo, hi, v in VOICE_SCRIPTS)
+    return voice if count and count >= len(letters) * 0.2 else VOICE_DEFAULT
+
+
+def speech_text(text):
+    """Join the screen lines of each paragraph, so the voice doesn't pause at every line end."""
+    if not any(c.isalnum() for c in text):
+        return ''
+    paras = (' '.join(p.split()) for p in re.split(r'\n\s*\n', text))
+    return '\n\n'.join(p for p in paras if p)
+
+
+def find_tool(name):
+    # an app started by GNOME Shell may not have ~/.local/bin in its PATH; the .deb brings its own edge-tts
+    return (shutil.which(name) or shutil.which(name, path=os.path.expanduser('~/.local/bin'))
+            or shutil.which(name, path='/usr/lib/screen-lens'))
+
+
+class Speaker:
+    """Reads text aloud: edge-tts makes the sound and ffplay plays it while it is still arriving."""
+
+    def __init__(self, on_done):
+        self.on_done = on_done       # called with an error message or None when the reading ends
+        self.procs = None            # (edge-tts, ffplay) while speaking
+
+    def start(self, text):
+        """Start reading. Returns an error message, or None when it started."""
+        self.stop()
+        tts, player = find_tool('edge-tts'), find_tool('ffplay')
+        if not tts:
+            return 'Listen needs edge-tts:  uv tool install edge-tts'
+        if not player:
+            return 'Listen needs ffplay:  sudo apt install ffmpeg'
+        try:
+            make = subprocess.Popen([tts, '--no-progress', '--voice', voice_for(text), '--file', '-'],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    env={**os.environ, 'PYTHONUTF8': '1'})
+        except OSError as e:
+            return f'Could not start the voice: {e.strerror}'
+        try:
+            play = subprocess.Popen([player, '-nodisp', '-autoexit', '-loglevel', 'quiet', '-i', 'pipe:0'],
+                                    stdin=make.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            make.kill()
+            return f'Could not start the player: {e.strerror}'
+        make.stdout.close()          # only ffplay reads it
+        self.procs = (make, play)
+        threading.Thread(target=self._wait, args=(self.procs, text), daemon=True).start()
+        return None
+
+    def _wait(self, procs, text):
+        make, play = procs
+        _, err = make.communicate(text.encode())
+        played = play.wait()
+        msg = None
+        if make.returncode != 0:
+            msg = ('The voice could not read this text' if b'NoAudioReceived' in err
+                   else 'Could not reach the voice service. Check the internet connection.')
+        elif played != 0:
+            msg = 'Could not play the sound'
+        GLib.idle_add(self._finished, procs, msg)
+
+    def _finished(self, procs, msg):
+        if self.procs is procs:      # not stopped or replaced in the meantime
+            self.procs = None
+            self.on_done(msg)
+        return GLib.SOURCE_REMOVE
+
+    def stop(self):
+        procs, self.procs = self.procs, None
+        for p in procs or ():
+            p.kill()
 
 
 # ---------------------------------------------------------------- canvas
@@ -375,14 +473,21 @@ class LensWindow(Gtk.ApplicationWindow):
         self.text_btn = Gtk.ToggleButton(label='Text')
         self.text_btn.set_tooltip_text('Show all the text in a side panel (T)')
         self.text_btn.connect('toggled', self._toggle_panel)
+        self.listen_btn = Gtk.Button(label='Listen')
+        self.listen_btn.set_tooltip_text('Read the selected text aloud (S)')
+        self.listen_btn.connect('clicked', lambda *_: self.toggle_speech())
+        self.speaker = Speaker(self._speech_done)
+        self.connect('close-request', self._closing)
+        # Page Down closes the lens with SIGTERM: close properly, so the voice stops too
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._terminated)
         close_btn = Gtk.Button(icon_name='window-close-symbolic')
         close_btn.set_tooltip_text('Close (Esc)')
         close_btn.connect('clicked', lambda *_: self.close())
         bar = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
         bar.add_css_class('lens-bar')
-        for w in (self.spinner, self.status, all_btn, self.text_btn, self.copy_btn, close_btn):
+        for w in (self.spinner, self.status, all_btn, self.text_btn, self.listen_btn, self.copy_btn, close_btn):
             bar.append(w)
-        self.buttons = (all_btn, self.text_btn, self.copy_btn)
+        self.buttons = (all_btn, self.text_btn, self.listen_btn, self.copy_btn)
         for b in self.buttons:
             b.set_sensitive(False)
 
@@ -466,8 +571,10 @@ class LensWindow(Gtk.ApplicationWindow):
         if self.canvas.menu is None:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             self._menu_copy = Gtk.Button(label='Copy')
+            self._menu_listen = Gtk.Button(label='Listen')
             self._menu_all = Gtk.Button(label='Select all')
-            for b, fn in ((self._menu_copy, self.copy), (self._menu_all, self.canvas.select_all)):
+            for b, fn in ((self._menu_copy, self.copy), (self._menu_listen, self.toggle_speech),
+                          (self._menu_all, self.canvas.select_all)):
                 b.add_css_class('flat')
                 b.get_child().set_xalign(0)
                 b.connect('clicked', lambda _b, fn=fn: (self.canvas.menu.popdown(), fn()))
@@ -479,6 +586,7 @@ class LensWindow(Gtk.ApplicationWindow):
             self.canvas.menu = menu
         n = len(self.canvas.sel)
         self._menu_copy.set_label(f'Copy {n} word{"s" if n != 1 else ""}' if n else 'Copy all text')
+        self._menu_listen.set_label('Stop' if self.speaker.procs else 'Listen' if n else 'Listen to all text')
         self._menu_all.set_visible(n != len(self.canvas.words))
         r = Gdk.Rectangle()
         r.x, r.y, r.width, r.height = int(x), int(y), 1, 1
@@ -493,7 +601,37 @@ class LensWindow(Gtk.ApplicationWindow):
         n = len(self.canvas.sel) or len(self.canvas.words)
         self.show_toast(f'Copied {n} word{"s" if n != 1 else ""}')
 
-    def show_toast(self, msg):
+    def toggle_speech(self):
+        if self.speaker.procs:
+            self.speaker.stop()
+            self._speech_done(None)
+            return
+        text = self.canvas.selected_text()
+        if not text:                 # nothing selected on the picture: try the side panel
+            buf = self.textview.get_buffer()
+            bounds = buf.get_selection_bounds() if self.text_btn.get_active() else ()
+            text = buf.get_text(*bounds, False) if bounds else join_words(self.canvas.words)
+        text = speech_text(text)
+        err = self.speaker.start(text) if text else 'Nothing to read aloud'
+        if err:
+            self.show_toast(err, 4000)
+        else:
+            self.listen_btn.set_label('Stop')
+
+    def _speech_done(self, err):
+        self.listen_btn.set_label('Listen')
+        if err:
+            self.show_toast(err, 4000)
+
+    def _closing(self, _win):
+        self.speaker.stop()
+        return False
+
+    def _terminated(self):
+        self.close()
+        return GLib.SOURCE_REMOVE
+
+    def show_toast(self, msg, ms=1600):
         self.toast.set_label(msg)
         self.toast.set_visible(True)
         if self._toast_id:
@@ -503,7 +641,7 @@ class LensWindow(Gtk.ApplicationWindow):
             self.toast.set_visible(False)
             self._toast_id = 0
             return GLib.SOURCE_REMOVE
-        self._toast_id = GLib.timeout_add(1600, hide)
+        self._toast_id = GLib.timeout_add(ms, hide)
 
     def _toggle_panel(self, btn):
         self.revealer.set_reveal_child(btn.get_active())
@@ -516,6 +654,9 @@ class LensWindow(Gtk.ApplicationWindow):
                 self.canvas.clear()
             else:
                 self.close()
+            return True
+        if not ctrl and name.lower() == 's' and self.canvas.words:
+            self.toggle_speech()
             return True
         # inside the side panel, let the text view handle Ctrl+C / Ctrl+A itself
         if self.textview.has_focus():
@@ -538,15 +679,32 @@ class LensApp(Gtk.Application):
         self.path, self.delete = path, delete
 
     def do_activate(self):
-        LensWindow(self, self.path, self.delete)
+        if self.path:
+            LensWindow(self, self.path, self.delete)
+            return
+        images = Gtk.FileFilter(name='Pictures')
+        images.add_mime_type('image/*')
+        self.dialog = Gtk.FileDialog(title='Open a picture in Screen Lens', default_filter=images)
+        self.hold()                  # no window yet: keep running while the chooser is open
+        self.dialog.open(None, None, self._chosen)
+
+    def _chosen(self, dialog, result):
+        try:
+            LensWindow(self, dialog.open_finish(result).get_path(), False)
+        except GLib.Error:
+            pass                     # cancelled
+        self.release()
 
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    if len(args) != 1 or '--help' in sys.argv or '-h' in sys.argv:
+    if '--version' in sys.argv:
+        print(f'screen-lens {VERSION}')
+        return 0
+    if len(args) > 1 or '--help' in sys.argv or '-h' in sys.argv:
         print(__doc__.strip())
         return 0 if '--help' in sys.argv or '-h' in sys.argv else 2
-    path = os.path.abspath(args[0])
+    path = os.path.abspath(args[0]) if args else None
     return LensApp(path, '--delete' in sys.argv).run([sys.argv[0]])
 
 

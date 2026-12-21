@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Screen Lens
+Comment=Select, copy and listen to the text in a picture
+Exec=screen-lens %f
+Icon=screen-lens
+Terminal=false
+Categories=Utility;GTK;
+MimeType=image/png;image/jpeg;image/webp;
+Keywords=OCR;text;copy;lens;speech;
+StartupWMClass=local.ScreenLens

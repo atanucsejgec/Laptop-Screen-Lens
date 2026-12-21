@@ -4,17 +4,18 @@
 
 <div align="center">
 
+[![Latest release](https://img.shields.io/github/v/release/atanucsejgec/Laptop-Screen-Lens?style=for-the-badge&label=Screen%20Lens&color=3584E4)](https://github.com/atanucsejgec/Laptop-Screen-Lens/releases/latest)
 ![Linux](https://img.shields.io/badge/Linux-GNOME-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![GTK](https://img.shields.io/badge/GTK-4-7FE719?style=for-the-badge&logo=gtk&logoColor=white)
 ![Tesseract](https://img.shields.io/badge/OCR-Tesseract-58A6FF?style=for-the-badge)
 [![License](https://img.shields.io/badge/License-MIT-00C87A?style=for-the-badge)](LICENSE)
 
-**A Google Lens–style text picker for the GNOME desktop: press Page Down, select any text on screen, copy it**
+**A Google Lens–style text picker for the GNOME desktop: press Page Down, select any text on screen, copy it or listen to it**
 
-<a href="#-install"><img src="docs/get-started.svg" alt="Get started: install Screen Lens on Linux" width="222"></a>
+<a href="https://github.com/atanucsejgec/Laptop-Screen-Lens/releases/latest/download/Laptop-Screen-Lens.deb"><img src="docs/download.svg" alt="Download Screen Lens for Linux" width="222"></a>
 
-[🚀 Get Started](#-install) • [🎙️ Aux-Mic-Enhancer (the Page Down key)](https://github.com/atanucsejgec/Aux-Mic-Enhancer) • [🐛 Report Bug](https://github.com/atanucsejgec/Laptop-Screen-Lens/issues/new) • [💡 Request Feature](https://github.com/atanucsejgec/Laptop-Screen-Lens/issues/new)
+[⬇️ Download for Linux (.deb)](https://github.com/atanucsejgec/Laptop-Screen-Lens/releases/latest/download/Laptop-Screen-Lens.deb) • [🚀 Install steps](#-install) • [🎙️ Aux-Mic-Enhancer (the Page Down key)](https://github.com/atanucsejgec/Aux-Mic-Enhancer) • [🐛 Report Bug](https://github.com/atanucsejgec/Laptop-Screen-Lens/issues/new) • [💡 Request Feature](https://github.com/atanucsejgec/Laptop-Screen-Lens/issues/new)
 
 </div>
 
@@ -44,27 +45,46 @@
 * Change the languages with `SCREEN_LENS_LANGS`, e.g. `SCREEN_LENS_LANGS=eng+ben`
 * A missing language pack is named in the status bar
 
+### 🔊 Listen to the text
+
+* **S**, **Listen** or the right-click menu reads the selected text aloud (all the text if nothing is selected); press again to stop
+* Female Indian voices from Microsoft: Neerja for English, Tanishaa for Bengali, Swara for Hindi, chosen from the script of the text
+* Needs the internet; everything else works offline
+
 ### 📋 All the text at once
 
 * **T** or **Text** opens a side panel with all the text, also selectable
 * **Ctrl+C** or **Copy** with nothing selected copies all the text
-* Right-click opens a small menu at the mouse pointer: Copy, Select all
+* Right-click opens a small menu at the mouse pointer: Copy, Listen, Select all
 
 ### 🔒 Private by design
 
 * The screenshot is kept in memory (`$XDG_RUNTIME_DIR`), not on disk
 * It is deleted as soon as it has been read
-* No network: OCR runs on your own computer
+* OCR runs on your own computer, with no network
+* Only **Listen** uses the internet: the text being read is sent to Microsoft, and only when you press it
 
 ---
 
 ## 📲 Install
+
+### Download (Ubuntu / Debian)
+
+1. Download **[Laptop-Screen-Lens.deb](https://github.com/atanucsejgec/Laptop-Screen-Lens/releases/latest/download/Laptop-Screen-Lens.deb)**
+2. Double-click it and press **Install** (your computer may say it comes from a third party: this is normal for apps outside the app store)
+3. Open **Screen Lens** from the app menu and choose a picture, or right-click a picture → **Open With** → **Screen Lens**
+
+The package brings Tesseract with English, Bengali and Hindi, and the voice tool for **Listen**.
+For the Page Down key, see [below](#the-page-down-key).
+
+### From source
 
 ```bash
 git clone https://github.com/atanucsejgec/Laptop-Screen-Lens.git
 cd Laptop-Screen-Lens
 ./install.sh                                         # copies bin/screen-lens to ~/.local/bin
 sudo apt install tesseract-ocr tesseract-ocr-ben tesseract-ocr-hin python3-pil gir1.2-gtk-4.0
+sudo apt install ffmpeg && uv tool install edge-tts  # only for Listen
 ```
 
 `install.sh` also checks for Tesseract, its English, Bengali and Hindi packs, Pillow and GTK 4, and prints the
@@ -77,10 +97,23 @@ The Page Down key is handled by the **Aux Mic Enhance** GNOME Shell extension
 screenshot inside GNOME Shell, so there is no permission prompt, and then starts `~/.local/bin/screen-lens`.
 On Wayland, log out and back in after you update the extension.
 
+If you installed the `.deb`, also run this once, because the extension looks for the app in your home folder:
+
+```bash
+mkdir -p ~/.local/bin && ln -s /usr/bin/screen-lens ~/.local/bin/screen-lens
+```
+
 ### Use it on any image
 
 ```bash
 screen-lens picture.png
+```
+
+### Build the .deb and run the tests
+
+```bash
+./packaging/build-deb.sh                 # makes dist/Laptop-Screen-Lens.deb
+python3 -m unittest discover tests
 ```
 
 ---
@@ -99,6 +132,7 @@ screen-lens picture.png
 | GTK 4 (PyGObject) | Full-screen window, selection, side panel, menu |
 | Tesseract OCR | Reads the text (English, Bengali, Hindi), TSV word boxes |
 | Pillow | Scales the screenshot 2× and turns it grey before OCR |
+| edge-tts + ffplay (FFmpeg) | Listen: makes the voice and plays it |
 | GNOME Shell extension | Page Down key and `Shell.Screenshot` (from Aux-Mic-Enhancer) |
 | Bash | `install.sh` |
 
@@ -113,6 +147,8 @@ screen-lens picture.png
    The image is scaled 2× and turned grey first, because small screen text is read better that way.
 3. Each word's box from Tesseract's TSV output becomes a selectable area. The screenshot file is
    deleted as soon as it has been read.
+4. Listen sends the text through [edge-tts](https://github.com/rany2/edge-tts), an unofficial client for the
+   Microsoft Edge "Read aloud" voices, and `ffplay` plays the sound while it is still arriving.
 
 ```mermaid
 flowchart LR
@@ -123,6 +159,7 @@ flowchart LR
     E -->|word boxes| D
     D -->|delete file| C
     D -->|Ctrl+C / Copy| F([📋 Clipboard])
+    D -->|S / Listen| G([🔊 edge-tts + ffplay])
 
     style A fill:#58A6FF,color:#000
     style D fill:#3584E4,color:#fff
@@ -137,8 +174,10 @@ flowchart LR
 ```text
 Laptop-Screen-Lens/
 ├── bin/
-│   └── screen-lens     # the app: OCR, full-screen window, selection, copy (Python + GTK 4)
+│   └── screen-lens     # the app: OCR, full-screen window, selection, copy, listen (Python + GTK 4)
 ├── docs/               # README pictures (animated SVG)
+├── packaging/          # builds the .deb: menu entry, icon, build-deb.sh
+├── tests/              # tests for the Listen text and voice choice
 ├── install.sh          # installs screen-lens to ~/.local/bin and checks the packages it needs
 └── LICENSE
 ```
@@ -154,7 +193,8 @@ Laptop-Screen-Lens/
 | drag on an empty area | draw a box; every word inside it is selected |
 | click / double-click / triple-click a word | select the word / its line / its paragraph |
 | **Ctrl+C** or **Copy** | copy the selected text (all text if nothing is selected) |
-| **right-click** | menu at the mouse pointer: Copy, Select all |
+| **S** or **Listen** | read the selected text aloud (all text if nothing is selected); press again to stop |
+| **right-click** | menu at the mouse pointer: Copy, Listen, Select all |
 | **Ctrl+A** | select all |
 | **T** or **Text** | side panel with all the text, also selectable |
 | **Esc** | clear the selection, or close |
@@ -171,6 +211,9 @@ Install the language packs: `sudo apt install tesseract-ocr-ben tesseract-ocr-hi
 
 **Q: Can I use it without GNOME?**
 Yes, on a picture: `screen-lens picture.png`. The Page Down key needs the GNOME extension.
+
+**Q: Listen says it can't reach the voice service.**
+Check the internet connection. The voices come from Microsoft's online service through an unofficial tool, so Listen can also stop working if Microsoft changes the service.
 
 **Q: Is my screen saved anywhere?**
 No. The screenshot is kept in `$XDG_RUNTIME_DIR` (memory) and deleted as soon as Tesseract has read it.
@@ -209,6 +252,8 @@ Built with ❤️ for the Linux desktop
 
 This project is released under the [MIT License](LICENSE). Copyright (c) 2026 Atanu Biswas.
 
+The `.deb` also contains [edge-tts](https://github.com/rany2/edge-tts), unchanged, under LGPL-3.0 (one file under MIT). Its license files are installed in `/usr/share/doc/laptop-screen-lens/edge-tts`.
+
 ---
 
 ## 🙏 Acknowledgements
@@ -217,6 +262,7 @@ This project is released under the [MIT License](LICENSE). Copyright (c) 2026 At
 * [GTK](https://www.gtk.org/) and PyGObject
 * [Pillow](https://python-pillow.org/)
 * GNOME Shell
+* [edge-tts](https://github.com/rany2/edge-tts) and [FFmpeg](https://ffmpeg.org/)
 
 ---
 
@@ -224,7 +270,7 @@ This project is released under the [MIT License](LICENSE). Copyright (c) 2026 At
 
 ⭐ If you find this tool useful, please star the repository! ⭐
 
-[🚀 Get Started](#-install) • [🎙️ Aux-Mic-Enhancer](https://github.com/atanucsejgec/Aux-Mic-Enhancer)
+[⬇️ Download for Linux (.deb)](https://github.com/atanucsejgec/Laptop-Screen-Lens/releases/latest/download/Laptop-Screen-Lens.deb) • [🎙️ Aux-Mic-Enhancer](https://github.com/atanucsejgec/Aux-Mic-Enhancer)
 
 </div>
 
